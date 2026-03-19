@@ -1,0 +1,113 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Rollout
+metadata:
+  name: commerce-api
+  namespace: production
+  labels:
+    app: commerce-api
+    tier: backend
+    slo-target: "99.9"
+spec:
+  replicas: 10
+  selector:
+    matchLabels:
+      app: commerce-api
+  template:
+    metadata:
+      labels:
+        app: commerce-api
+    spec:
+      containers:
+        - name: commerce-api
+          image: commerce-api:latest
+          ports:
+            - containerPort: 8080
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "256Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: 8080
+            initialDelaySeconds: 10
+            periodSeconds: 5
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /health/live
+              port: 8080
+            initialDelaySeconds: 30
+            periodSeconds: 10
+  strategy:
+    canary:
+      # Analysis template to validate SLO during canary
+      analysis:
+        templates:
+          - templateName: slo-availability-check
+        startingStep: 2
+        args:
+          - name: service-name
+            value: commerce-api
+      steps:
+        # Step 1: Route 10% of traffic to canary
+        - setWeight: 10
+        # Step 2: Wait 5 minutes and validate SLO metrics
+        - pause: {duration: 5m}
+        # Step 3: Check analysis is passing
+        # Step 4: Expand to 30%
+        - setWeight: 30
+        - pause: {duration: 5m}
+        # Step 5: Expand to 60%
+        - setWeight: 60
+        - pause: {duration: 5m}
+        # Step 6: Full promotion
+        - setWeight: 100
+      trafficRouting:
+        nginx:
+          stableIngress: commerce-api-stable
+          additionalIngressAnnotations:
+            canary-by-header: X-Canary
+---
+apiVersion: argoproj.io/v1alpha1
+kind: AnalysisTemplate
+metadata:
+  name: slo-availability-check
+  namespace: production
+spec:
+  args:
+    - name: service-name
+  metrics:
+    - name: availability
+      interval: 1m
+      successCondition: result >= 0.999
+      failureLimit: 2
+      provider:
+        prometheus:
+          address: http://prometheus.monitoring:9090
+          query: |
+            sum(rate(http_requests_total{
+              job="{{args.service-name}}",
+              code!~"5.."
+            }[5m]))
+            /
+            sum(rate(http_requests_total{
+              job="{{args.service-name}}"
+            }[5m]))
+
+    - name: p99-latency
+      interval: 1m
+      successCondition: result <= 0.5
+      failureLimit: 2
+      provider:
+        prometheus:
+          address: http://prometheus.monitoring:9090
+          query: |
+            histogram_quantile(0.99,
+              sum(rate(http_request_duration_seconds_bucket{
+                job="{{args.service-name}}"
+              }[5m])) by (le)
+            )

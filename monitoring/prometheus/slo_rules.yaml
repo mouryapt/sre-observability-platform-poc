@@ -1,0 +1,99 @@
+groups:
+  - name: slo_availability_commerce_api
+    interval: 30s
+    rules:
+      # SLI: Request success rate
+      - record: job:request_success_rate:ratio_rate5m
+        expr: |
+          sum(rate(http_requests_total{job="commerce-api",code!~"5.."}[5m]))
+          /
+          sum(rate(http_requests_total{job="commerce-api"}[5m]))
+
+      - record: job:request_success_rate:ratio_rate30m
+        expr: |
+          sum(rate(http_requests_total{job="commerce-api",code!~"5.."}[30m]))
+          /
+          sum(rate(http_requests_total{job="commerce-api"}[30m]))
+
+      - record: job:request_success_rate:ratio_rate1h
+        expr: |
+          sum(rate(http_requests_total{job="commerce-api",code!~"5.."}[1h]))
+          /
+          sum(rate(http_requests_total{job="commerce-api"}[1h]))
+
+      - record: job:request_success_rate:ratio_rate6h
+        expr: |
+          sum(rate(http_requests_total{job="commerce-api",code!~"5.."}[6h]))
+          /
+          sum(rate(http_requests_total{job="commerce-api"}[6h]))
+
+  - name: slo_burn_rate_alerts
+    rules:
+      # Multi-window burn rate alert — Page (fast burn)
+      - alert: CommercApiSLOBurnRateCritical
+        expr: |
+          (
+            job:request_success_rate:ratio_rate1h < (1 - 14.4 * (1 - 0.999))
+          ) and (
+            job:request_success_rate:ratio_rate5m < (1 - 14.4 * (1 - 0.999))
+          )
+        for: 2m
+        labels:
+          severity: critical
+          slo: commerce_api_availability
+          window: "1h"
+        annotations:
+          summary: "Commerce API burning error budget at 14.4x rate"
+          description: "SLO breach imminent. 1h error rate: {{ $value | humanizePercentage }}"
+          runbook_url: "https://runbooks.internal/commerce-api/slo-burn-rate"
+
+      # Multi-window burn rate alert — Warn (slow burn)
+      - alert: CommerceApiSLOBurnRateWarning
+        expr: |
+          (
+            job:request_success_rate:ratio_rate6h < (1 - 6 * (1 - 0.999))
+          ) and (
+            job:request_success_rate:ratio_rate30m < (1 - 6 * (1 - 0.999))
+          )
+        for: 15m
+        labels:
+          severity: warning
+          slo: commerce_api_availability
+          window: "6h"
+        annotations:
+          summary: "Commerce API slow error budget burn"
+          description: "6h error rate elevated. Rate: {{ $value | humanizePercentage }}"
+          runbook_url: "https://runbooks.internal/commerce-api/slo-burn-rate"
+
+  - name: slo_latency_commerce_api
+    rules:
+      # SLI: p99 latency
+      - record: job:request_latency_p99:rate5m
+        expr: |
+          histogram_quantile(0.99,
+            sum(rate(http_request_duration_seconds_bucket{job="commerce-api"}[5m])) by (le)
+          )
+
+      - alert: CommerceApiLatencySLOBreach
+        expr: job:request_latency_p99:rate5m > 0.5
+        for: 5m
+        labels:
+          severity: warning
+          slo: commerce_api_latency
+        annotations:
+          summary: "Commerce API p99 latency exceeding 500ms SLO"
+          description: "p99 latency is {{ $value | humanizeDuration }}, SLO target is 500ms"
+
+  - name: alert_noise_reduction
+    rules:
+      # Inhibit warning alerts when critical is firing for same service
+      - alert: CommerceApiDown
+        expr: |
+          sum(up{job="commerce-api"}) == 0
+        for: 1m
+        labels:
+          severity: critical
+          team: platform-sre
+        annotations:
+          summary: "Commerce API is completely down"
+          description: "All Commerce API instances are unreachable"
